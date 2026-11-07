@@ -1,43 +1,7 @@
 import type { ArtifactWrite } from "../../contracts/artifact-storage.js";
+import type { PhaseType, PublishIndex, PublishIndexEntry } from "@prime/contracts/publication";
 
-export type PhaseType =
-  | "PRIMES"
-  | "PRODUCTS"
-  | "ANCHORS"
-  | "ANCHOR_SIEVE"
-  | "FACTORS"
-  | "SMALL_CERTIFICATES"
-  | "SUCCESSIVE_SIEVES"
-  | "FINAL_CERTIFICATION";
-
-export interface PublishIndex {
-  phase: PhaseType;
-  packages: PublishIndexEntry[];
-}
-
-export interface PublishIndexEntry {
-  packageId: number;
-  filename: string;
-  sha256: string;
-  sizeBytes: number;
-  firstLogicalBlock: number;
-  lastLogicalBlock: number;
-  blockSize: number;
-  blockCount: number;
-  generatorVersion: string;
-  wheelVersion: string;
-  publishedAt: string;
-  products?: {
-    strategyVersion: string;
-    taskContractVersion: string;
-    validatorVersion: string;
-    sourcePackageId: number;
-    sourceJobId: string;
-    /** Legacy fields kept so no information from the previous model is lost. */
-    sourceBlockIndex?: number;
-    sourcePrimeHash?: string;
-  };
-}
+export type { PhaseType, PublishIndex, PublishIndexEntry } from "@prime/contracts/publication";
 
 export interface PublishPackageInput {
   phase: PhaseType;

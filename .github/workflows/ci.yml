@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Node ${{ matrix.node-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm pack --pack-destination "$RUNNER_TEMP"
+      - name: Smoke-test packed package in a clean consumer
+        run: |
+          mkdir -p "$RUNNER_TEMP/prime-storage-consumer"
+          npm install --prefix "$RUNNER_TEMP/prime-storage-consumer" \
+            "$RUNNER_TEMP/prime-storage-$(node -p "require('./package.json').version").tgz"
+          node -e 'const pkg = require(process.argv[1]); if (typeof pkg.LocalArtifactStorage !== "function") process.exit(1)' \
+            "$RUNNER_TEMP/prime-storage-consumer/node_modules/prime-storage"

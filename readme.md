@@ -27,18 +27,20 @@ Those responsibilities belong to other repositories.
 The package is consumed directly from GitHub (not published to npm yet):
 
 ```bash
-npm install github:guzmanpaniagua/prime-storage#v1.1.8
+npm install github:guzmanpaniagua/prime-storage#v2.1.0
 ```
 
 Or in your `package.json`:
 
 ```json
 "dependencies": {
-  "prime-storage": "github:guzmanpaniagua/prime-storage#v1.1.8"
+  "prime-storage": "github:guzmanpaniagua/prime-storage#v2.1.0"
 }
 ```
 
 Node.js 22 or newer is required. CI validates Node.js 22 and 24.
+
+The v2.1.0 type surface imports publication-index and campaign-checkpoint data contracts from `@prime/contracts` 1.0.0. The dependency archive is versioned under `vendor/` and bundled into the package so consumers can resolve the exported declarations without a separate contract dependency.
 
 You can also point to a branch (`#main`) or a commit SHA. The `prepare` script
 builds the package automatically on install, so the compiled entry
