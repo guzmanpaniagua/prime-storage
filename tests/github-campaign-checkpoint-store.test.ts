@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  FflateZipService,
   GithubArtifactStorage,
   GithubCampaignCheckpointStore,
 } from "../src/index.js";
-import type { CampaignCheckpointSnapshot, PublishIndex } from "../src/index.js";
+import type { CampaignCheckpointPointer, CampaignCheckpointSnapshot, PublishIndex } from "../src/index.js";
+import { parsePointer } from "../src/usecases/campaign-checkpoints/campaign-checkpoint-core.js";
 
 const config = {
   owner: "acme",
@@ -13,43 +17,34 @@ const config = {
   token: "test-token",
 };
 
-const packageIndex: PublishIndex = {
-  phase: "PRIMES",
-  packages: [
-    {
-      packageId: 1,
-      filename: "primes-pack-000001.zip",
-      sha256: "a".repeat(64),
-      sizeBytes: 128,
-      firstLogicalBlock: 0,
-      lastLogicalBlock: 9,
-      blockSize: 10,
-      blockCount: 10,
-      generatorVersion: "1.0.0",
-      wheelVersion: "1.0.0",
-      publishedAt: "2026-11-06T00:00:00.000Z",
-    },
-  ],
-};
+const campaignId = "prime-search-job-gh";
+const jobId = "job-gh";
+// Entrada publicada real de distributed-data@32bd723.
+const packageIndex = JSON.parse(
+  readFileSync(join(__dirname, "fixtures/github/primes-publish-index.sample.json"), "utf-8")
+) as PublishIndex;
+const actualPointer = JSON.parse(
+  readFileSync(join(__dirname, "fixtures/github/campaign-latest.sample.json"), "utf-8")
+) as CampaignCheckpointPointer;
 
-const archive = new Uint8Array([9, 8, 7, 6, 5, 4, 3, 2, 1]);
-const archivePath = "campaigns/camp-gh/recovery/bundle.zip";
+const archive = new FflateZipService().compressJson({ kind: "recovery-results", jobId, results: [] });
+const archivePath = `campaigns/${campaignId}/recovery/recovered-checkpoint.zip`;
 
 function buildSnapshot(overrides: Partial<CampaignCheckpointSnapshot> = {}): CampaignCheckpointSnapshot {
   return {
     schemaVersion: "1.0.0",
     kind: "campaign-checkpoint",
-    campaignId: "camp-gh",
+    campaignId,
     sequence: 1,
     createdAt: "2026-11-06T00:00:00.000Z",
     phase: "PRIMES",
-    jobId: "job-gh",
+    jobId,
     jobType: "PRIME_SEARCH",
     lastPublishedPackageId: 1,
-    lastPublishedLogicalBlock: 10,
-    nextLogicalBlockToPublish: 11,
-    highestVerifiedResultBlock: 12,
-    jobState: { blocks: [1, 2, 3] },
+    lastPublishedLogicalBlock: 99,
+    nextLogicalBlockToPublish: 100,
+    highestVerifiedResultBlock: 99,
+    jobState: { jobId, jobStatus: "RUNNING", completedRanges: 100 },
     packageIndex,
     artifact: {
       kind: "RECOVERY_RESULTS_ARCHIVE",
@@ -57,7 +52,7 @@ function buildSnapshot(overrides: Partial<CampaignCheckpointSnapshot> = {}): Cam
       sha256: createHash("sha256").update(archive).digest("hex"),
       sizeBytes: archive.byteLength,
     },
-    unpublishedResultBlocks: [12],
+    unpublishedResultBlocks: [],
     ...overrides,
   };
 }
@@ -66,8 +61,13 @@ function buildSnapshot(overrides: Partial<CampaignCheckpointSnapshot> = {}): Cam
  * Fetch simulado que emula el flujo de commits de la GitHub API
  * (mismo patrón que github-project-state-store.test.ts).
  */
-function createMockFetch(): { fetchImpl: typeof fetch; getCommitCount: () => number } {
-  const storedFiles = new Map<string, string>();
+function createMockFetch(initialFiles: Record<string, string> = {}): {
+  fetchImpl: typeof fetch;
+  getCommitCount: () => number;
+} {
+  const storedFiles = new Map<string, Uint8Array>(
+    Object.entries(initialFiles).map(([path, content]) => [path, Buffer.from(content, "utf-8")])
+  );
   const blobContents = new Map<string, string>();
   let commitCount = 0;
 
@@ -85,7 +85,7 @@ function createMockFetch(): { fetchImpl: typeof fetch; getCommitCount: () => num
       if (content === undefined) {
         return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
       }
-      return new Response(content, { status: 200 });
+      return new Response(new Uint8Array(content).buffer, { status: 200 });
     }
 
     if (method === "GET" && url.includes("/git/ref/")) {
@@ -113,7 +113,7 @@ function createMockFetch(): { fetchImpl: typeof fetch; getCommitCount: () => num
       const body = JSON.parse(String(init?.body ?? "{}"));
       for (const item of body.tree ?? []) {
         const base64 = blobContents.get(item.sha) ?? "";
-        storedFiles.set(item.path, Buffer.from(base64, "base64").toString("utf-8"));
+        storedFiles.set(item.path, Buffer.from(base64, "base64"));
       }
       return new Response(JSON.stringify({ sha: "new-tree" }), { status: 201 });
     }
@@ -134,12 +134,25 @@ function createMockFetch(): { fetchImpl: typeof fetch; getCommitCount: () => num
 }
 
 describe("GithubCampaignCheckpointStore", () => {
+  it("lee el puntero latest real en JSON plano y no crea commits", async () => {
+    const pointerPath = `campaigns/${actualPointer.campaignId}/state/latest.json`;
+    const { fetchImpl, getCommitCount } = createMockFetch({
+      [pointerPath]: JSON.stringify(actualPointer, null, 2),
+    });
+    const storage = new GithubArtifactStorage(config, fetchImpl);
+
+    const raw = await storage.load({ id: `campaign-checkpoint-latest-${actualPointer.campaignId}`, path: pointerPath });
+
+    expect(parsePointer(actualPointer.campaignId, raw)).toEqual(actualPointer);
+    expect(getCommitCount()).toBe(0);
+  });
+
   it("getCheckpoint devuelve null cuando la campaña no tiene checkpoint", async () => {
     const { fetchImpl } = createMockFetch();
     const storage = new GithubArtifactStorage(config, fetchImpl);
     const store = new GithubCampaignCheckpointStore(storage);
 
-    await expect(store.getCheckpoint("camp-gh")).resolves.toBeNull();
+    await expect(store.getCheckpoint(campaignId)).resolves.toBeNull();
   });
 
   it("propaga un error GitHub distinto de 404 al leer latest", async () => {
@@ -149,7 +162,7 @@ describe("GithubCampaignCheckpointStore", () => {
     }) as typeof fetch;
     const store = new GithubCampaignCheckpointStore(new GithubArtifactStorage(config, fetchImpl));
 
-    await expect(store.getCheckpoint("camp-gh")).rejects.toMatchObject({
+    await expect(store.getCheckpoint(campaignId)).rejects.toMatchObject({
       name: "GithubStorageError",
       code: "GITHUB_TRANSIENT_ERROR",
     });
@@ -167,17 +180,17 @@ describe("GithubCampaignCheckpointStore", () => {
     });
     expect(result.alreadyPublished).toBe(false);
     expect(result.snapshotPath).toBe(
-      "campaigns/camp-gh/state/snapshots/checkpoint-000001.json"
+      `campaigns/${campaignId}/state/snapshots/checkpoint-000001.json`
     );
 
-    const checkpoint = await store.getCheckpoint("camp-gh");
+    const checkpoint = await store.getCheckpoint(campaignId);
     expect(checkpoint).not.toBeNull();
     if (!checkpoint) throw new Error("Expected a published checkpoint.");
     const { pointer, snapshot } = checkpoint;
     expect(pointer.sequence).toBe(1);
     expect(pointer.snapshotPath).toBe(result.snapshotPath);
     expect(pointer.snapshotSha256).toBe(result.snapshotSha256);
-    expect(snapshot.campaignId).toBe("camp-gh");
+    expect(snapshot.campaignId).toBe(campaignId);
     expect(snapshot.artifact.path).toBe(archivePath);
     expect(getCommitCount()).toBe(1);
     await expect(store.getArtifact(snapshot.artifact)).resolves.toEqual(archive);
@@ -260,14 +273,14 @@ describe("GithubCampaignCheckpointStore", () => {
     await store.publishCheckpoint({ snapshot: buildSnapshot(), archive, archivePath });
 
     // Corromper el snapshot almacenado (cambia su contenido → hash mismatch).
-    const snapshotPath = "campaigns/camp-gh/state/snapshots/checkpoint-000001.json";
+    const snapshotPath = `campaigns/${campaignId}/state/snapshots/checkpoint-000001.json`;
     await storage.saveAt(
       { id: "snapshot", path: snapshotPath },
       { schemaVersion: "1.0.0", kind: "corrupted" },
       { type: "campaign-checkpoint-snapshot", version: "1.0.0" }
     );
 
-    await expect(store.getCheckpoint("camp-gh")).rejects.toMatchObject({
+    await expect(store.getCheckpoint(campaignId)).rejects.toMatchObject({
       name: "CampaignCheckpointError",
       code: "CHECKPOINT_HASH_MISMATCH",
     });

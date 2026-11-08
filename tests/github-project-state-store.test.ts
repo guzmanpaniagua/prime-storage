@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   GithubArtifactStorage,
@@ -12,6 +14,11 @@ const config = {
   token: "test-token",
 };
 
+// Fixture tomada de distributed-data/project-phases.json en 32bd723.
+const actualProjectState = JSON.parse(
+  readFileSync(join(__dirname, "fixtures/github/project-phases.json"), "utf-8")
+) as ProjectState;
+
 /**
  * Fetch simulado que emula el flujo de commits de la GitHub API:
  * - GET   /git/ref/heads/<branch>   → base commit
@@ -22,9 +29,15 @@ const config = {
  * - PATCH /git/refs/heads/<branch>  → actualiza la rama
  * - GET   /contents/<path>          → lectura de ficheros ya "almacenados"
  */
-function createMockFetch(): { fetchImpl: typeof fetch } {
-  const storedFiles = new Map<string, string>();
+function createMockFetch(initialFiles: Record<string, string> = {}): {
+  fetchImpl: typeof fetch;
+  getCommitCount: () => number;
+} {
+  const storedFiles = new Map<string, Uint8Array>(
+    Object.entries(initialFiles).map(([path, content]) => [path, Buffer.from(content, "utf-8")])
+  );
   const blobContents = new Map<string, string>();
+  let commitCount = 0;
 
   const fetchImpl = (async (
     input: RequestInfo | URL,
@@ -40,7 +53,7 @@ function createMockFetch(): { fetchImpl: typeof fetch } {
       if (content === undefined) {
         return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
       }
-      return new Response(content, { status: 200 });
+      return new Response(new Uint8Array(content).buffer, { status: 200 });
     }
 
     if (method === "GET" && url.includes("/git/ref/")) {
@@ -68,12 +81,13 @@ function createMockFetch(): { fetchImpl: typeof fetch } {
       const body = JSON.parse(String(init?.body ?? "{}"));
       for (const item of body.tree ?? []) {
         const base64 = blobContents.get(item.sha) ?? "";
-        storedFiles.set(item.path, Buffer.from(base64, "base64").toString("utf-8"));
+        storedFiles.set(item.path, Buffer.from(base64, "base64"));
       }
       return new Response(JSON.stringify({ sha: "new-tree" }), { status: 201 });
     }
 
     if (method === "POST" && url.includes("/git/commits")) {
+      commitCount += 1;
       return new Response(JSON.stringify({ sha: "new-commit" }), { status: 201 });
     }
 
@@ -84,7 +98,7 @@ function createMockFetch(): { fetchImpl: typeof fetch } {
     return new Response(null, { status: 404 });
   }) as typeof fetch;
 
-  return { fetchImpl };
+  return { fetchImpl, getCommitCount: () => commitCount };
 }
 
 describe("GithubProjectStateStore", () => {
@@ -99,18 +113,25 @@ describe("GithubProjectStateStore", () => {
   });
 
   it("saves the state and reads it back", async () => {
-    const { fetchImpl } = createMockFetch();
+    const { fetchImpl, getCommitCount } = createMockFetch();
     const storage = new GithubArtifactStorage(config, fetchImpl);
     const store = new GithubProjectStateStore(storage);
-    const state: ProjectState = {
-      phases: [{ id: "PRIMES", status: "completed" }],
-      audit: [{ at: "2026-01-01T00:00:00Z", action: "phase-completed" }],
-    };
 
-    await store.saveProjectState(state);
+    await store.saveProjectState(actualProjectState);
     const loaded = await store.getProjectState();
 
-    expect(loaded).toEqual(state);
+    expect(loaded).toEqual(actualProjectState);
+    expect(getCommitCount()).toBe(1);
+  });
+
+  it("loads the real published phase state as flat JSON without writing to GitHub", async () => {
+    const { fetchImpl, getCommitCount } = createMockFetch({
+      "project-phases.json": JSON.stringify(actualProjectState, null, 2),
+    });
+    const store = new GithubProjectStateStore(new GithubArtifactStorage(config, fetchImpl));
+
+    await expect(store.getProjectState()).resolves.toEqual(actualProjectState);
+    expect(getCommitCount()).toBe(0);
   });
 
   it("throws PHASES_INVALID for a corrupted document", async () => {

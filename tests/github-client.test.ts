@@ -93,13 +93,11 @@ describe("GithubClient.verifyBranch and listDirectory", () => {
     expect(calls[0]?.url).toContain("/git/ref/heads/main");
   });
 
-  it("lists directory entries and returns an empty list for a missing directory", async () => {
+  it("lists the real campaign directory shape and returns an empty list when missing", async () => {
     const { fetchImpl } = createFetchRecorder((url) => {
       if (url.includes("/contents/campaigns")) {
         return jsonResponse(200, [
-          { name: "campaign-a", type: "dir" },
-          { name: "state.json", type: "file" },
-          { name: "malformed" },
+          { name: "prime-search-67879907-a359-4f09-8796-a1c0f4b2c0a8", type: "dir" },
         ]);
       }
       return new Response(null, { status: 404 });
@@ -107,10 +105,23 @@ describe("GithubClient.verifyBranch and listDirectory", () => {
     const client = makeClient(fetchImpl);
 
     await expect(client.listDirectory("campaigns")).resolves.toEqual([
-      { name: "campaign-a", type: "dir" },
-      { name: "state.json", type: "file" },
+      { name: "prime-search-67879907-a359-4f09-8796-a1c0f4b2c0a8", type: "dir" },
     ]);
     await expect(client.listDirectory("missing")).resolves.toEqual([]);
+  });
+
+  it("ignores malformed items in a GitHub directory response", async () => {
+    const { fetchImpl } = createFetchRecorder((url) => url.includes("/contents/campaigns")
+      ? jsonResponse(200, [
+        { name: "prime-search-67879907-a359-4f09-8796-a1c0f4b2c0a8", type: "dir" },
+        { name: "malformed" },
+      ])
+      : new Response(null, { status: 404 }));
+    const client = makeClient(fetchImpl);
+
+    await expect(client.listDirectory("campaigns")).resolves.toEqual([
+      { name: "prime-search-67879907-a359-4f09-8796-a1c0f4b2c0a8", type: "dir" },
+    ]);
   });
 });
 

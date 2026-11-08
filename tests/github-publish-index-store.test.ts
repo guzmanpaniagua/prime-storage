@@ -1,9 +1,12 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   GithubArtifactStorage,
   GithubPublishIndexStore,
+  FflateZipService,
 } from "../src/index.js";
-import type { PublishPackageInput } from "../src/index.js";
+import type { PhaseType, PublishIndex, PublishPackageInput } from "../src/index.js";
 
 const config = {
   owner: "acme",
@@ -11,6 +14,18 @@ const config = {
   branch: "main",
   token: "test-token",
 };
+
+// Cada fixture conserva una entrada publicada real; el archivo se reduce para mantener tests pequeños.
+const realPrimesIndex = JSON.parse(
+  readFileSync(join(__dirname, "fixtures/github/primes-publish-index.sample.json"), "utf-8")
+) as PublishIndex;
+const realProductsIndex = JSON.parse(
+  readFileSync(join(__dirname, "fixtures/github/products-publish-index.sample.json"), "utf-8")
+) as PublishIndex;
+const realIndexCases: Array<{ phase: PhaseType; path: string; index: PublishIndex }> = [
+  { phase: "PRIMES", path: "primes/publish-index.json", index: realPrimesIndex },
+  { phase: "PRODUCTS", path: "products/publish-index.json", index: realProductsIndex },
+];
 
 /**
  * Fetch simulado que emula el flujo de commits de la GitHub API:
@@ -22,8 +37,13 @@ const config = {
  * - PATCH /git/refs/heads/<branch>  → actualiza la rama
  * - GET   /contents/<path>          → lectura de ficheros ya "almacenados"
  */
-function createMockFetch(): { fetchImpl: typeof fetch; getCommitCount: () => number } {
-  const storedFiles = new Map<string, string>();
+function createMockFetch(initialFiles: Record<string, string> = {}): {
+  fetchImpl: typeof fetch;
+  getCommitCount: () => number;
+} {
+  const storedFiles = new Map<string, Uint8Array>(
+    Object.entries(initialFiles).map(([path, content]) => [path, Buffer.from(content, "utf-8")])
+  );
   const blobContents = new Map<string, string>();
   let commitCount = 0;
 
@@ -35,13 +55,16 @@ function createMockFetch(): { fetchImpl: typeof fetch; getCommitCount: () => num
     const method = (init?.method ?? "GET").toUpperCase();
 
     if (method === "GET" && url.includes("/contents/")) {
+      if (new Headers(init?.headers).get("Accept") !== "application/vnd.github.raw+json") {
+        return new Response(JSON.stringify({ message: "Unexpected media type" }), { status: 406 });
+      }
       const rawPath = url.split("/contents/")[1] ?? "";
       const path = decodeURIComponent(rawPath.split("?")[0]);
       const content = storedFiles.get(path);
       if (content === undefined) {
         return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
       }
-      return new Response(content, { status: 200 });
+      return new Response(new Uint8Array(content).buffer, { status: 200 });
     }
 
     if (method === "GET" && url.includes("/git/ref/")) {
@@ -69,7 +92,7 @@ function createMockFetch(): { fetchImpl: typeof fetch; getCommitCount: () => num
       const body = JSON.parse(String(init?.body ?? "{}"));
       for (const item of body.tree ?? []) {
         const base64 = blobContents.get(item.sha) ?? "";
-        storedFiles.set(item.path, Buffer.from(base64, "base64").toString("utf-8"));
+        storedFiles.set(item.path, Buffer.from(base64, "base64"));
       }
       return new Response(JSON.stringify({ sha: "new-tree" }), { status: 201 });
     }
@@ -89,19 +112,39 @@ function createMockFetch(): { fetchImpl: typeof fetch; getCommitCount: () => num
   return { fetchImpl, getCommitCount: () => commitCount };
 }
 
-function makeInput(overrides?: Partial<PublishPackageInput>): PublishPackageInput {
+function makeArchive(phase: PhaseType, packageId: number): Uint8Array {
+  return new FflateZipService().compressJson({
+    fixture: "storage-publication-test",
+    phase,
+    packageId,
+  });
+}
+
+function makeInput(overrides: Partial<PublishPackageInput> = {}): PublishPackageInput {
+  const phase = overrides.phase ?? "PRIMES";
+  const packageId = overrides.packageId ?? 1;
+  const firstLogicalBlock = (packageId - 1) * 100;
   return {
-    phase: "PRIMES",
-    packageId: 1,
-    archive: new Uint8Array([1, 2, 3, 4]),
-    blockRange: { first: 0, size: 300 },
+    phase,
+    packageId,
+    archive: makeArchive(phase, packageId),
+    blockRange: { first: firstLogicalBlock, size: 100 },
+    blockSize: 30030,
     generatorVersion: "1.0.0",
-    wheelVersion: "1.0.0",
+    wheelVersion: "primorial-13-v1",
     ...overrides,
   };
 }
 
 describe("GithubPublishIndexStore", () => {
+  it.each(realIndexCases)("lee el índice $phase con el formato plano real sin crear commits", async ({ phase, path, index }) => {
+    const { fetchImpl, getCommitCount } = createMockFetch({ [path]: JSON.stringify(index, null, 2) });
+    const store = new GithubPublishIndexStore(new GithubArtifactStorage(config, fetchImpl));
+
+    await expect(store.getPublishedPackages(phase)).resolves.toEqual(index.packages);
+    expect(getCommitCount()).toBe(0);
+  });
+
   it("registers a package and reads the index back", async () => {
     const { fetchImpl, getCommitCount } = createMockFetch();
     const storage = new GithubArtifactStorage(config, fetchImpl);
@@ -159,7 +202,7 @@ describe("GithubPublishIndexStore", () => {
     const storage = new GithubArtifactStorage(config, fetchImpl);
     const store = new GithubPublishIndexStore(storage);
 
-    const archive = new Uint8Array([5, 10, 15, 20]);
+    const archive = makeArchive("PRIMES", 1);
     await store.registerPublishedPackage(makeInput({ archive }));
 
     const recovered = await store.getPublishedArchive("PRIMES", 1);

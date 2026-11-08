@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "1.0.0",
+  "campaignId": "prime-search-67879907-a359-4f09-8796-a1c0f4b2c0a8",
+  "sequence": 50,
+  "snapshotPath": "campaigns/prime-search-67879907-a359-4f09-8796-a1c0f4b2c0a8/state/snapshots/checkpoint-000050.json",
+  "snapshotSha256": "77cf4327fd4336ce10c11c317c493badc918279eb41855813602608b2b45b064",
+  "lastPublishedPackageId": 50,
+  "lastPublishedLogicalBlock": 4999,
+  "nextLogicalBlockToPublish": 5000,
+  "jobId": "67879907-a359-4f09-8796-a1c0f4b2c0a8",
+  "jobType": "PRIME_SEARCH"
+}

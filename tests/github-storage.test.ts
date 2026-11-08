@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ArtifactStorage } from "../src/index.js";
 import {
@@ -11,6 +14,11 @@ const config = {
   branch: "main",
   token: "test-token",
 };
+
+// Snapshots reducidos de los documentos públicos en distributed-data@32bd723.
+const actualProjectState = JSON.parse(
+  readFileSync(join(__dirname, "fixtures/github/project-phases.json"), "utf-8")
+);
 
 function makeCommitFetchRecorder(
   calls: Array<{ url: string; body?: string }>
@@ -391,33 +399,48 @@ describe("GithubArtifactStorage.load", () => {
 describe("GithubArtifactStorage public artifact formats", () => {
   it("loads a flat JSON document without writing or creating a commit", async () => {
     const calls: string[] = [];
-    const state = { phases: [{ id: "PRIMES", status: "completed" }], audit: [] };
     const fetchImpl = (async (input: RequestInfo | URL) => {
       calls.push(String(input));
-      return new Response(JSON.stringify(state), { status: 200 });
+      return new Response(JSON.stringify(actualProjectState), { status: 200 });
     }) as typeof fetch;
     const storage = new GithubArtifactStorage(config, fetchImpl);
 
-    await expect(storage.load({ id: "project-state", path: "project-phases.json" })).resolves.toEqual(state);
+    await expect(storage.load({ id: "project-state", path: "project-phases.json" }))
+      .resolves.toEqual(actualProjectState);
     expect(calls).toHaveLength(1);
     expect(calls[0]).toContain("/contents/project-phases.json");
   });
 
   it("loads a ZIP as direct binary bytes", async () => {
-    const archive = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00, 0xff, 0x80]);
-    const fetchImpl = (async () => new Response(archive, { status: 200 })) as typeof fetch;
+    const archive = new FflateZipService().compressJson({ phase: "PRIMES", packageId: 1, blocks: [] });
+    const fetchImpl = (async () => new Response(new Uint8Array(archive).buffer, { status: 200 })) as typeof fetch;
     const storage = new GithubArtifactStorage(config, fetchImpl);
 
     await expect(storage.load({ id: "package-1", path: "primes/primes-pack-000001.zip" }))
       .resolves.toEqual(archive);
   });
 
-  it("writes public JSON and binary files without an envelope", async () => {
+  it("writes a consistent public index and ZIP directly in one commit", async () => {
     const calls: Array<{ url: string; body?: string }> = [];
     const fetchImpl = makeCommitFetchRecorder(calls);
     const storage = new GithubArtifactStorage(config, fetchImpl);
-    const index = { phase: "PRIMES", packages: [] };
-    const archive = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0xff]);
+    const archive = new FflateZipService().compressJson({ phase: "PRIMES", packageId: 1, blocks: [] });
+    const index = {
+      phase: "PRIMES",
+      packages: [{
+        packageId: 1,
+        filename: "primes-pack-000001.zip",
+        sha256: createHash("sha256").update(archive).digest("hex"),
+        sizeBytes: archive.byteLength,
+        firstLogicalBlock: 0,
+        lastLogicalBlock: 99,
+        blockSize: 30030,
+        blockCount: 100,
+        generatorVersion: "1.0.0",
+        wheelVersion: "primorial-13-v1",
+        publishedAt: "2026-11-02T01:41:49.832Z",
+      }],
+    };
 
     await storage.saveManyAt([
       {
