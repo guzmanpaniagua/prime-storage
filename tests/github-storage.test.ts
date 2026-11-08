@@ -387,3 +387,60 @@ describe("GithubArtifactStorage.load", () => {
     });
   });
 });
+
+describe("GithubArtifactStorage public artifact formats", () => {
+  it("loads a flat JSON document without writing or creating a commit", async () => {
+    const calls: string[] = [];
+    const state = { phases: [{ id: "PRIMES", status: "completed" }], audit: [] };
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return new Response(JSON.stringify(state), { status: 200 });
+    }) as typeof fetch;
+    const storage = new GithubArtifactStorage(config, fetchImpl);
+
+    await expect(storage.load({ id: "project-state", path: "project-phases.json" })).resolves.toEqual(state);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain("/contents/project-phases.json");
+  });
+
+  it("loads a ZIP as direct binary bytes", async () => {
+    const archive = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00, 0xff, 0x80]);
+    const fetchImpl = (async () => new Response(archive, { status: 200 })) as typeof fetch;
+    const storage = new GithubArtifactStorage(config, fetchImpl);
+
+    await expect(storage.load({ id: "package-1", path: "primes/primes-pack-000001.zip" }))
+      .resolves.toEqual(archive);
+  });
+
+  it("writes public JSON and binary files without an envelope", async () => {
+    const calls: Array<{ url: string; body?: string }> = [];
+    const fetchImpl = makeCommitFetchRecorder(calls);
+    const storage = new GithubArtifactStorage(config, fetchImpl);
+    const index = { phase: "PRIMES", packages: [] };
+    const archive = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0xff]);
+
+    await storage.saveManyAt([
+      {
+        reference: { id: "primes-index", path: "primes/publish-index.json" },
+        data: index,
+        metadata: { type: "publish-index-primes", version: "1.0.0" },
+      },
+      {
+        reference: { id: "package-1", path: "primes/primes-pack-000001.zip" },
+        data: archive,
+        metadata: { type: "publish-archive-primes", version: "1.0.0" },
+      },
+    ], "Publish package");
+
+    const blobCalls = calls.filter((call) => call.url.endsWith("/git/blobs"));
+    expect(blobCalls).toHaveLength(2);
+    const contents = blobCalls.map((call) => {
+      const request = JSON.parse(call.body ?? "{}") as { content: string };
+      return Buffer.from(request.content, "base64");
+    });
+    expect(JSON.parse(contents[0]?.toString("utf-8") ?? "null")).toEqual(index);
+    expect(contents[0]?.toString("utf-8")).not.toContain('"reference"');
+    expect(contents[1]).toEqual(Buffer.from(archive));
+    expect(calls.filter((call) => call.url.endsWith("/git/refs/heads/main"))).toHaveLength(1);
+  });
+});

@@ -27,14 +27,14 @@ Those responsibilities belong to other repositories.
 The package is consumed directly from GitHub (not published to npm yet):
 
 ```bash
-npm install github:guzmanpaniagua/prime-storage#v2.1.0
+npm install github:guzmanpaniagua/prime-storage#v2.2.0
 ```
 
 Or in your `package.json`:
 
 ```json
 "dependencies": {
-  "prime-storage": "github:guzmanpaniagua/prime-storage#v2.1.0"
+  "prime-storage": "github:guzmanpaniagua/prime-storage#v2.2.0"
 }
 ```
 
@@ -118,6 +118,15 @@ uses sequential file writes and does not guarantee rollback or atomicity if a
 write fails. Publication stores use the batch operation when available and
 retain a sequential fallback for compatible custom `ArtifactStorage`
 implementations.
+
+GitHub's generic `save()` artifacts keep a metadata envelope under
+`artifacts/`. Explicit public paths written with `saveAt()` or `saveManyAt()`
+use the repository's canonical representation: JSON values are plain JSON and
+`Uint8Array` values are direct binary files. Reads accept these canonical
+formats and continue to decode legacy enveloped artifacts. Since public files
+do not carry storage metadata, `getMetadata()` is available only for enveloped
+artifacts and reports `GITHUB_ARTIFACT_METADATA_UNAVAILABLE` for raw public
+files.
 
 ### ZIP archives
 

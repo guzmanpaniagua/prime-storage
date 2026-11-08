@@ -64,20 +64,9 @@ export class GithubArtifactStorage implements ArtifactStorage {
     data: ArtifactContent,
     metadata: ArtifactMetadata
   ): Promise<ArtifactReference> {
-    const isBinary = isUint8Array(data);
-    const contentType: PersistedContentType = isBinary ? "binary" : "json";
-    const persistedData = isBinary ? encodeBinaryContent(data) : data;
-
-    const document: PersistedArtifactDocument = {
-      reference,
-      metadata,
-      contentType,
-      data: persistedData,
-    };
-
     const file: GithubFile = {
       path: reference.path,
-      base64: Buffer.from(serializePersistedDocument(document)).toString("base64"),
+      base64: Buffer.from(this.serializeWrite(reference, data, metadata)).toString("base64"),
     };
 
     await this.client.commitFiles([file], `Save artifact at ${reference.path}`);
@@ -110,18 +99,19 @@ export class GithubArtifactStorage implements ArtifactStorage {
   }
 
   async load(reference: ArtifactReference): Promise<ArtifactContent> {
-    const document = await this.readAndValidateArtifact(reference);
-    if (document.contentType === "binary") {
-      return decodeBinaryContent(document.data);
-    }
-    return document.data;
+    return (await this.readArtifact(reference)).data;
   }
 
   async getMetadata(
     reference: ArtifactReference
   ): Promise<ArtifactMetadata> {
-    const document = await this.readAndValidateArtifact(reference);
-    return document.metadata;
+    const artifact = await this.readArtifact(reference);
+    if (artifact.document) return artifact.document.metadata;
+    throw new GithubStorageError(
+      502,
+      "GITHUB_ARTIFACT_METADATA_UNAVAILABLE",
+      `The artifact at path ${reference.path} uses the public raw format and has no persisted storage metadata.`
+    );
   }
 
   async verifyBranch(): Promise<void> {
@@ -132,9 +122,11 @@ export class GithubArtifactStorage implements ArtifactStorage {
     return this.client.listDirectory(path);
   }
 
-  private async readAndValidateArtifact(
+  private async readArtifact(
     reference: ArtifactReference
-  ): Promise<PersistedArtifactDocument> {
+  ): Promise<{ data: ArtifactContent; document?: PersistedArtifactDocument }> {
+    const isGenericArtifact = reference.path.startsWith("artifacts/");
+    const isJsonPath = reference.path.toLowerCase().endsWith(".json");
     let bytes: Uint8Array;
     try {
       bytes = await this.client.readBinaryFile(reference.path);
@@ -154,6 +146,7 @@ export class GithubArtifactStorage implements ArtifactStorage {
     try {
       content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     } catch {
+      if (!isJsonPath && !isGenericArtifact) return { data: bytes };
       throw new GithubStorageError(
         502,
         "GITHUB_ARTIFACT_UNEXPECTED_STRUCTURE",
@@ -161,14 +154,36 @@ export class GithubArtifactStorage implements ArtifactStorage {
       );
     }
 
+    let parsed: unknown;
     try {
-      return deserializePersistedDocument(content);
+      parsed = JSON.parse(content) as unknown;
     } catch {
+      if (!isJsonPath && !isGenericArtifact) return { data: bytes };
       throw new GithubStorageError(
         502,
         "GITHUB_ARTIFACT_UNEXPECTED_STRUCTURE",
-        `The artifact at path ${reference.path} is not a valid persisted artifact document.`
+        `The artifact at path ${reference.path} is not valid JSON.`
       );
+    }
+
+    try {
+      const document = deserializePersistedDocument(content);
+      return {
+        document,
+        data: document.contentType === "binary"
+          ? decodeBinaryContent(document.data)
+          : document.data,
+      };
+    } catch {
+      if (isJsonPath && !isGenericArtifact) return { data: parsed };
+      if (isGenericArtifact) {
+        throw new GithubStorageError(
+          502,
+          "GITHUB_ARTIFACT_UNEXPECTED_STRUCTURE",
+          `The artifact at path ${reference.path} is not a valid persisted artifact document.`
+        );
+      }
+      return { data: bytes };
     }
   }
 
@@ -176,8 +191,18 @@ export class GithubArtifactStorage implements ArtifactStorage {
     reference: ArtifactReference,
     data: ArtifactContent,
     metadata: ArtifactMetadata
-  ): string {
+  ): Uint8Array {
     const isBinary = isUint8Array(data);
+
+    // Generic artifacts retain the storage envelope for metadata and backward compatibility.
+    // Named public artifacts (indexes, states, checkpoints and archives) use their canonical
+    // flat JSON or direct binary representation in the data repository.
+    if (!reference.path.startsWith("artifacts/")) {
+      return isBinary
+        ? data
+        : Buffer.from(JSON.stringify(data, null, 2), "utf-8");
+    }
+
     const contentType: PersistedContentType = isBinary ? "binary" : "json";
     const persistedData = isBinary ? encodeBinaryContent(data) : data;
     const document: PersistedArtifactDocument = {
@@ -186,6 +211,6 @@ export class GithubArtifactStorage implements ArtifactStorage {
       contentType,
       data: persistedData,
     };
-    return serializePersistedDocument(document);
+    return Buffer.from(serializePersistedDocument(document), "utf-8");
   }
 }
