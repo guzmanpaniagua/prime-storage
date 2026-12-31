@@ -26,6 +26,137 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+const SHA256 = /^[a-f0-9]{64}$/;
+const DECIMAL = /^(0|[1-9][0-9]*)$/;
+
+function validProductArtifactReference(value: unknown): boolean {
+  if (!isRecord(value) || Object.keys(value).length !== 7) return false;
+  return typeof value.jobId === "string" && !!value.jobId.trim()
+    && (value.jobType === "PRIME_PRODUCT" || value.jobType === "PRODUCT_AGGREGATION")
+    && Number.isSafeInteger(value.blockIndex) && (value.blockIndex as number) >= 0
+    && typeof value.productHash === "string" && SHA256.test(value.productHash)
+    && Number.isSafeInteger(value.packageId) && (value.packageId as number) > 0
+    && typeof value.packageFilename === "string" && /^[a-z0-9-]+\.zip$/.test(value.packageFilename)
+    && typeof value.packageSha256 === "string" && SHA256.test(value.packageSha256);
+}
+
+function validLoosePrimeReference(value: unknown): boolean {
+  if (!isRecord(value) || Object.keys(value).length !== 8) return false;
+  return typeof value.primeValue === "string" && DECIMAL.test(value.primeValue)
+    && typeof value.sourceJobId === "string" && !!value.sourceJobId.trim()
+    && Number.isSafeInteger(value.sourceBlockIndex) && (value.sourceBlockIndex as number) >= 0
+    && typeof value.sourcePrimeHash === "string" && SHA256.test(value.sourcePrimeHash)
+    && Number.isSafeInteger(value.sourcePackageId) && (value.sourcePackageId as number) > 0
+    && typeof value.sourcePackageFilename === "string" && /^[a-z0-9-]+\.zip$/.test(value.sourcePackageFilename)
+    && typeof value.sourcePackageSha256 === "string" && SHA256.test(value.sourcePackageSha256)
+    && typeof value.wheelVersion === "string" && !!value.wheelVersion.trim();
+}
+
+function validAnchorFactorReference(value: unknown): boolean {
+  return isRecord(value) && Object.keys(value).length === 2
+    && (value.kind === "AGGREGATED_PRODUCT"
+      ? validProductArtifactReference(value.product)
+      : value.kind === "LOOSE_PRIME" && validLoosePrimeReference(value.prime));
+}
+
+function validAggregationMetadata(value: unknown): boolean {
+  if (!isRecord(value) || Object.keys(value).length !== 6
+    || value.strategyVersion !== "anchors-package-v1"
+    || typeof value.groupId !== "string" || !value.groupId.trim()
+    || !Number.isSafeInteger(value.groupIndex) || (value.groupIndex as number) < 0
+    || !Number.isSafeInteger(value.digitCount) || (value.digitCount as number) < 1
+    || typeof value.aggregatedProductSha256 !== "string" || !SHA256.test(value.aggregatedProductSha256)
+    || !Array.isArray(value.sourceReferences) || value.sourceReferences.length !== 5
+    || !value.sourceReferences.every(validProductArtifactReference)) return false;
+  const sources = value.sourceReferences as Array<Record<string, unknown>>;
+  return sources.every((source) => source.jobType === "PRIME_PRODUCT")
+    && new Set(sources.map((source) => `${source.jobId}:${source.blockIndex}`)).size === 5
+    && sources.every((source, index) => index === 0
+      || (source.jobId === sources[0]?.jobId && source.blockIndex === Number(sources[index - 1]?.blockIndex) + 1));
+}
+
+function validAnchorCheckpoint(value: unknown): boolean {
+  if (!isRecord(value) || Object.keys(value).length !== 10) return false;
+  return typeof value.jobId === "string" && !!value.jobId.trim()
+    && Number.isSafeInteger(value.blockIndex) && (value.blockIndex as number) >= 0
+    && typeof value.filename === "string" && /^[a-z0-9-]+\.json$/.test(value.filename)
+    && typeof value.sha256 === "string" && SHA256.test(value.sha256)
+    && Number.isSafeInteger(value.sizeBytes) && (value.sizeBytes as number) > 0
+    && typeof value.partialHash === "string" && SHA256.test(value.partialHash)
+    && typeof value.partialProductSha256 === "string" && SHA256.test(value.partialProductSha256)
+    && Number.isSafeInteger(value.currentDigits) && (value.currentDigits as number) > 0
+    && Number.isSafeInteger(value.targetDigits) && (value.targetDigits as number) > 0
+    && Array.isArray(value.sourceFactors) && value.sourceFactors.every(validAnchorFactorReference);
+}
+
+function validAnchorMetadata(value: unknown): boolean {
+  if (!isRecord(value) || Object.keys(value).length !== 9
+    || value.strategyVersion !== "anchors-package-v1"
+    || typeof value.jobId !== "string" || !value.jobId.trim()
+    || !Number.isSafeInteger(value.targetDigits) || (value.targetDigits as number) < 1
+    || !Number.isSafeInteger(value.actualDigits) || (value.actualDigits as number) < (value.targetDigits as number)
+    || typeof value.rootProductSha256 !== "string" || !SHA256.test(value.rootProductSha256)
+    || typeof value.anchorValueSha256 !== "string" || !SHA256.test(value.anchorValueSha256)
+    || typeof value.anchorHash !== "string" || !SHA256.test(value.anchorHash)
+    || !Array.isArray(value.sourceFactors) || value.sourceFactors.length === 0
+    || !value.sourceFactors.every(validAnchorFactorReference)
+    || !Array.isArray(value.checkpoints) || !value.checkpoints.every(validAnchorCheckpoint)) return false;
+  const checkpoints = value.checkpoints as Array<{
+    jobId: string;
+    blockIndex: number;
+    sourceFactors: unknown[];
+    currentDigits: number;
+    targetDigits: number;
+  }>;
+  const finalCheckpoint = checkpoints.at(-1);
+  return checkpoints.length > 0 && checkpoints.every((checkpoint, index) => {
+    const previous = checkpoints[index - 1];
+    const orderedPrefix = !previous || (checkpoint.sourceFactors.length >= previous.sourceFactors.length
+      && canonicalJson(checkpoint.sourceFactors.slice(0, previous.sourceFactors.length))
+        === canonicalJson(previous.sourceFactors));
+    return checkpoint.jobId === value.jobId
+      && checkpoint.blockIndex === index
+      && orderedPrefix
+      && (index === checkpoints.length - 1 || checkpoint.currentDigits < checkpoint.targetDigits);
+  })
+    && !!finalCheckpoint && finalCheckpoint.currentDigits >= finalCheckpoint.targetDigits
+    && finalCheckpoint.currentDigits === value.actualDigits
+    && canonicalJson(finalCheckpoint.sourceFactors) === canonicalJson(value.sourceFactors);
+}
+
+export function isValidAnchorCheckpointIndex(value: unknown): boolean {
+  if (!isRecord(value) || Object.keys(value).length !== 4
+    || value.schemaVersion !== "anchors-checkpoint-index-v1"
+    || value.phase !== "ANCHORS"
+    || typeof value.jobId !== "string" || !value.jobId.trim()
+    || !Array.isArray(value.checkpoints)
+    || !value.checkpoints.every(validAnchorCheckpoint)) return false;
+  const checkpoints = value.checkpoints as Array<{
+    jobId: string;
+    blockIndex: number;
+    sourceFactors: unknown[];
+    currentDigits: number;
+    targetDigits: number;
+  }>;
+  return checkpoints.every((checkpoint, index) => {
+    const previous = checkpoints[index - 1];
+    return checkpoint.jobId === value.jobId
+      && checkpoint.blockIndex === index
+      && (!previous || (checkpoint.sourceFactors.length >= previous.sourceFactors.length
+        && canonicalJson(checkpoint.sourceFactors.slice(0, previous.sourceFactors.length))
+          === canonicalJson(previous.sourceFactors)))
+      && (index === checkpoints.length - 1 || checkpoint.currentDigits < checkpoint.targetDigits);
+  });
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (isRecord(value)) {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
 export function isValidPublishIndexEntry(
   value: unknown,
   phase: PhaseType
@@ -35,7 +166,7 @@ export function isValidPublishIndexEntry(
   if (Object.keys(entry).some((key) => ![
     "packageId", "filename", "sha256", "sizeBytes", "firstLogicalBlock",
     "lastLogicalBlock", "blockSize", "blockCount", "generatorVersion",
-    "wheelVersion", "publishedAt", "products",
+    "wheelVersion", "publishedAt", "products", "aggregation", "anchor",
   ].includes(key))) {
     return false;
   }
@@ -71,7 +202,14 @@ export function isValidPublishIndexEntry(
       && (products.sourcePrimeHash === undefined || (typeof products.sourcePrimeHash === "string" && /^[a-f0-9]{64}$/.test(products.sourcePrimeHash)))
     : products === undefined;
 
-  return validCore && validProducts;
+  const aggregation = entry.aggregation;
+  const anchor = entry.anchor;
+  const validAnchors = phase === "ANCHORS"
+    ? (validAggregationMetadata(aggregation) && anchor === undefined)
+      || (validAnchorMetadata(anchor) && aggregation === undefined)
+    : aggregation === undefined && anchor === undefined;
+
+  return validCore && validProducts && validAnchors;
 }
 
 export function emptyIndex(phase: PhaseType): PublishIndex {
@@ -92,7 +230,9 @@ export function sameEntry(
     && existing.blockCount === incoming.blockCount
     && existing.generatorVersion === incoming.generatorVersion
     && existing.wheelVersion === incoming.wheelVersion
-    && sameProductsMetadata(existing.products, incoming.products);
+    && sameProductsMetadata(existing.products, incoming.products)
+    && canonicalJson(existing.aggregation) === canonicalJson(incoming.aggregation)
+    && canonicalJson(existing.anchor) === canonicalJson(incoming.anchor);
   // publishedAt se excluye deliberadamente: no participa en la igualdad.
 }
 
@@ -146,6 +286,17 @@ export function validatePublishInput(input: PublishPackageInput): void {
   if (!(input.phase in PHASE_PREFIXES)) {
     throw new Error(`Unknown phase: ${String(input.phase)}.`);
   }
+  if (input.phase === "ANCHORS") {
+    const hasAggregation = input.aggregation !== undefined;
+    const hasAnchor = input.anchor !== undefined;
+    if (hasAggregation === hasAnchor
+      || (hasAggregation && !validAggregationMetadata(input.aggregation))
+      || (hasAnchor && !validAnchorMetadata(input.anchor))) {
+      throw new Error("ANCHORS packages require exactly one valid aggregation or final Anchor metadata block.");
+    }
+  } else if (input.aggregation !== undefined || input.anchor !== undefined) {
+    throw new Error("Aggregation and Anchor metadata are only valid in the ANCHORS phase.");
+  }
   if (
     !Number.isSafeInteger(input.blockRange.first) ||
     input.blockRange.first < 0
@@ -189,6 +340,8 @@ export function buildEntry(input: PublishPackageInput): PublishIndexEntry {
       sourcePrimeHash: input.products.sourcePrimeHash,
     };
   }
+  if (input.aggregation) entry.aggregation = input.aggregation;
+  if (input.anchor) entry.anchor = input.anchor;
 
   return entry;
 }

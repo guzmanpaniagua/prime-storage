@@ -1,7 +1,24 @@
 import type { ArtifactWrite } from "../../contracts/artifact-storage.js";
-import type { PhaseType, PublishIndex, PublishIndexEntry } from "@prime/contracts/publication";
+import type {
+  AggregationPackageMetadata,
+  AnchorPackageMetadata,
+  PhaseType,
+  PublishIndex,
+  PublishIndexEntry,
+} from "@prime/contracts/publication";
 
-export type { PhaseType, PublishIndex, PublishIndexEntry } from "@prime/contracts/publication";
+export type {
+  AggregationPackageMetadata,
+  AnchorCheckpointIndex,
+  AnchorFactorReference,
+  AnchorPackageMetadata,
+  AnchorPartialCheckpointReference,
+  LoosePrimeArtifactReference,
+  PhaseType,
+  ProductArtifactReference,
+  PublishIndex,
+  PublishIndexEntry,
+} from "@prime/contracts/publication";
 
 export interface PublishPackageInput {
   phase: PhaseType;
@@ -23,6 +40,8 @@ export interface PublishPackageInput {
     sourceBlockIndex?: number;
     sourcePrimeHash?: string;
   };
+  aggregation?: AggregationPackageMetadata;
+  anchor?: AnchorPackageMetadata;
   /** Extra artifacts to include in the same publication operation (e.g. checkpoint state). */
   additionalArtifacts?: ArtifactWrite[];
 }

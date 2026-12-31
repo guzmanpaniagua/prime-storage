@@ -6,7 +6,7 @@ import {
   GithubPublishIndexStore,
   FflateZipService,
 } from "../src/index.js";
-import type { PhaseType, PublishIndex, PublishPackageInput } from "../src/index.js";
+import type { PhaseType, ProductArtifactReference, PublishIndex, PublishPackageInput } from "../src/index.js";
 
 const config = {
   owner: "acme",
@@ -160,6 +160,40 @@ describe("GithubPublishIndexStore", () => {
     const packages = await store.getPublishedPackages("PRIMES");
     expect(packages).toHaveLength(1);
     expect(packages[0]?.packageId).toBe(1);
+    expect(getCommitCount()).toBe(1);
+  });
+
+  it("publishes a five-source aggregation ZIP under the ANCHORS index", async () => {
+    const { fetchImpl, getCommitCount } = createMockFetch();
+    const store = new GithubPublishIndexStore(new GithubArtifactStorage(config, fetchImpl));
+    const sourceReferences = [0, 1, 2, 3, 4].map((blockIndex) => ({
+      jobId: "source-job",
+      jobType: "PRIME_PRODUCT" as const,
+      blockIndex,
+      productHash: "a".repeat(64),
+      packageId: 1,
+      packageFilename: "products-pack-000001.zip",
+      packageSha256: "b".repeat(64),
+    })) as [ProductArtifactReference, ProductArtifactReference, ProductArtifactReference,
+      ProductArtifactReference, ProductArtifactReference];
+    const result = await store.registerPublishedPackage(makeInput({
+      phase: "ANCHORS",
+      packageId: 1,
+      blockRange: { first: 0, size: 1 },
+      blockSize: 1,
+      aggregation: {
+        strategyVersion: "anchors-package-v1",
+        groupId: "group-0",
+        groupIndex: 0,
+        sourceReferences,
+        digitCount: 20,
+        aggregatedProductSha256: "c".repeat(64),
+      },
+    }));
+
+    expect(result.entry.filename).toBe("anchor-pack-000001.zip");
+    expect(result.entry.aggregation?.sourceReferences).toHaveLength(5);
+    expect(result.index.phase).toBe("ANCHORS");
     expect(getCommitCount()).toBe(1);
   });
 

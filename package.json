@@ -1,6 +1,6 @@
 {
   "name": "prime-storage",
-  "version": "2.2.0",
+  "version": "2.4.0",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [
@@ -30,7 +30,7 @@
     "node": ">=22"
   },
   "dependencies": {
-    "@prime/contracts": "file:vendor/prime-contracts-1.0.0.tar.gz",
+    "@prime/contracts": "file:vendor/prime-contracts-1.1.0.tar.gz",
     "fflate": "^0.8.3"
   },
   "devDependencies": {

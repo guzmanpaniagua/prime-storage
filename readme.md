@@ -1,4 +1,11 @@
-# prime-storage
+---
+title: prime-storage
+description: Storage and GitHub publication primitives for distributed prime-generation workflows.
+ms.date: 2026-11-15
+ms.topic: reference
+---
+
+## prime-storage
 
 Storage and publication layer for the distributed prime generation platform.
 
@@ -22,25 +29,25 @@ Those responsibilities belong to other repositories.
 
 ---
 
-## Installation
+### Installation
 
 The package is consumed directly from GitHub (not published to npm yet):
 
 ```bash
-npm install github:guzmanpaniagua/prime-storage#v2.2.0
+npm install github:guzmanpaniagua/prime-storage#v2.4.0
 ```
 
 Or in your `package.json`:
 
 ```json
 "dependencies": {
-  "prime-storage": "github:guzmanpaniagua/prime-storage#v2.2.0"
+  "prime-storage": "github:guzmanpaniagua/prime-storage#v2.4.0"
 }
 ```
 
 Node.js 22 or newer is required. CI validates Node.js 22 and 24.
 
-The v2.1.0 type surface imports publication-index and campaign-checkpoint data contracts from `@prime/contracts` 1.0.0. The dependency archive is versioned under `vendor/` and bundled into the package so consumers can resolve the exported declarations without a separate contract dependency.
+The v2.4.0 type surface imports publication-index and campaign-checkpoint data contracts from `@prime/contracts` 1.1.0. The dependency archive is versioned under `vendor/` and bundled into the package so consumers can resolve the exported declarations without a separate contract dependency.
 
 You can also point to a branch (`#main`) or a commit SHA. The `prepare` script
 builds the package automatically on install, so the compiled entry
@@ -49,9 +56,13 @@ builds the package automatically on install, so the compiled entry
 > **Note:** the README travels with the repo but is not needed at runtime —
 > npm only copies package files into `node_modules`; consumers never need it.
 
+### ANCHORS indexes
+
+The publication-index use case accepts metadata for five-source aggregation ZIPs and the single final Anchor ZIP. `isValidAnchorCheckpointIndex()` validates the ordered, prefix-preserving index of portable partial results. The storage layer validates metadata and persists files/indexes; it does not calculate products, inspect prime mathematics, or impose an ANCHORS-specific size cap.
+
 ---
 
-## Architecture
+### Architecture
 
 The platform is split into independent domains:
 
@@ -71,9 +82,9 @@ prime-storage
 
 ---
 
-## Usage
+### Usage
 
-### Local artifact storage
+#### Local artifact storage
 
 ```ts
 import { LocalArtifactStorage } from "prime-storage";
@@ -89,7 +100,7 @@ const data = await storage.load(reference);
 const metadata = await storage.getMetadata(reference);
 ```
 
-### GitHub artifact storage
+#### GitHub artifact storage
 
 ```ts
 import { GithubArtifactStorage } from "prime-storage";
@@ -209,7 +220,7 @@ available for tests and local development.
 
 ---
 
-## Errors
+### Errors
 
 - `GithubStorageError` — GitHub API failures (auth, network, HTTP errors).
 - `PublishIndexError` — publish-index failures, with codes such as
@@ -218,7 +229,7 @@ available for tests and local development.
 
 ---
 
-## Development
+### Development
 
 ```bash
 npm install
@@ -226,7 +237,7 @@ npm run build   # tsc -> dist/
 npm test        # vitest run
 ```
 
-## Versioning
+### Versioning
 
 Versions are tagged in git (`v1.1.8`, ...). Pin the tag you have validated in
 your dependency to get reproducible installs; `#main` tracks the tip of the
